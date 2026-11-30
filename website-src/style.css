@@ -178,7 +178,7 @@ h2 { font: 700 clamp(2rem, 4.8vw, 4.6rem)/1 var(--font-display); letter-spacing:
 .scard__bar b { font-weight: 400; margin: 0 auto; padding: 2px 12px; border-radius: 6px; background: #0e0e0e; }
 .scard__img { width: 100%; height: 100%; object-fit: cover; object-position: var(--pos, left top); display: block; min-height: 0; }
 .scard__body { display: grid; gap: 12px; color: #f4f4f0; align-content: end; }
-.scard__title { font: 800 clamp(2.6rem, 6vw, 6.4rem)/.85 var(--font-display); letter-spacing: -.065em; }
+.scard__title { font: 800 clamp(2.6rem, var(--title, 6vw), 6.4rem)/.85 var(--font-display); letter-spacing: -.065em; }
 .scard__title::after { content: "."; color: var(--tint); }
 .scard__sig { font-size: clamp(1.02rem, 1.35vw, 1.25rem); max-width: 34ch; color: #d9d9d3; }
 .scard__chips { display: flex; flex-wrap: wrap; gap: 8px; font-size: .7rem; }

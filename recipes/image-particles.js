@@ -17,6 +17,14 @@
  *     ~1 glyph wide, back in place within about a second.)
  *
  * The canvas can be larger than the picture (data-fit="0.62" = the picture fills 62% of it).
+ * data-align="top" puts the picture at the top of the canvas (room below for things to fall into).
+ * data-floor="none": in fall mode, letters don't pile up; they fall out of the canvas, fading as they
+ *   drop, and re-form in place.
+ * data-glow="1.5" (glyphs): 50% more brightness plus a soft halo baked into the glyph atlas.
+ * data-jitter="0" (dots): a precise dotted grid instead of a loose scatter; data-dot="0.6" shrinks the dots.
+ * data-rain="40": the picture rains its own letters: about 40 a second drip from its lower edge, fall
+ *   with a slight wind slant (data-wind="-0.6") and fade before the canvas bottom, then re-form. A
+ *   raining cloud, a leaking sign, a melting word.
  * JS: imageParticles(canvas, { source(ctx, w, h) { …draw the picture… }, onStir({ nx, ny, energy }) {} })
  *
  * WHEN: one focal object in an illustrated or immersive hero (a moon, a doorway, a planet, a logo).
@@ -47,6 +55,13 @@ export function imageParticles(canvas, opts = {}) {
     damping: 0.86,
     gravity: 0.42,                      // px / frame² (fall mode)
     gather: true,
+    align: d.align || "center",
+    floor: d.floor || "pile",
+    rain: +(d.rain || 0),
+    jitter: +(d.jitter ?? 0.5),  // dots: random offset from the grid (0 = a precise dotted grid)
+    dot: +(d.dot || 1),          // dots: size multiplier
+    glow: +(d.glow || 1),        // glyphs: brightness + halo multiplier (1.5 = 50% more glow)
+    wind: +(d.wind || -0.6),
     ...opts,
   };
   const ctx = canvas.getContext("2d");
@@ -54,7 +69,7 @@ export function imageParticles(canvas, opts = {}) {
   const glyphMode = !!o.glyphs;
   const LEVELS = 6;
   let W, H, dpr, dots = [], raf = 0, running = false, last = 0, sprites = [], atlas = null, cs = 0;
-  let floor = null, pile = null, bucketW = 1;
+  let floor = null, pile = null, bucketW = 1, edge = [], rainAcc = 0;
   const ptr = { x: -9999, y: -9999, moved: 0, vx: 0 };
 
   const tint = (l) => { const t = l / (LEVELS - 1); return cool.map((v, i) => Math.round(v + (warm[i] - v) * t)); };
@@ -71,13 +86,17 @@ export function imageParticles(canvas, opts = {}) {
   }
   function makeAtlas() {
     const fs = o.fontSize || o.gap * 1.7;
-    cs = Math.ceil(fs * 1.15 * dpr);
+    cs = Math.ceil(fs * (o.glow > 1 ? 1.9 : 1.15) * dpr); // room for the halo
     const chars = [...new Set([...o.glyphs.replace(/\s/g, "")])];
     const cv = document.createElement("canvas");
     cv.width = cs * chars.length; cv.height = cs * LEVELS;
     const g = cv.getContext("2d");
     g.font = `${fs * dpr}px ${o.font}`; g.textAlign = "center"; g.textBaseline = "middle";
-    for (let l = 0; l < LEVELS; l++) { g.fillStyle = `rgb(${tint(l)})`; chars.forEach((c, i) => g.fillText(c, i * cs + cs / 2, l * cs + cs / 2)); }
+    for (let l = 0; l < LEVELS; l++) {
+      g.fillStyle = `rgb(${tint(l)})`;
+      if (o.glow > 1) { g.shadowColor = `rgba(${tint(l)},${Math.min(1, 0.55 * o.glow)})`; g.shadowBlur = fs * dpr * 0.45 * o.glow; } // halo baked into the atlas
+      chars.forEach((c, i) => g.fillText(c, i * cs + cs / 2, l * cs + cs / 2));
+    }
     atlas = { cv, map: new Map(chars.map((c, i) => [c, i])) };
   }
 
@@ -87,7 +106,8 @@ export function imageParticles(canvas, opts = {}) {
     W = r.width; H = r.height;
     canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
     glyphMode ? makeAtlas() : makeSprites();
-    const size = Math.min(W, H) * o.fit, ox = (W - size) / 2, oy = (H - size) / 2;
+    // align top: the picture spans the canvas width (times fit) and sits at the top, leaving room below
+    const size = (o.align === "top" ? W : Math.min(W, H)) * o.fit, ox = (W - size) / 2, oy = o.align === "top" ? 0 : (H - size) / 2;
     const cols = Math.max(8, Math.round(size / o.gap));
     const rowH = glyphMode ? o.gap * o.lineHeight : o.gap;
     const rows = Math.max(8, Math.round(size / rowH));
@@ -109,10 +129,10 @@ export function imageParticles(canvas, opts = {}) {
         let ch = null;
         if (glyphMode) { ch = text[ti % text.length]; ti++; if (/\s/.test(ch)) continue; }
         if (L < 0.08) continue;
-        const jitter = glyphMode ? 0 : o.gap * 0.5;
+        const jitter = glyphMode ? 0 : o.gap * o.jitter;
         const hx = ox + (i + 0.5) * o.gap + (Math.random() - 0.5) * jitter;
         const hy = oy + (j + 0.5) * rowH + (Math.random() - 0.5) * jitter;
-        dots.push({ hx, hy, x: hx, y: hy, vx: 0, vy: 0, L, heat: 0, ph: Math.random() * 6.28, ch, gi: ch ? atlas.map.get(ch) : 0, state: 0, until: 0, tx: 0 });
+        dots.push({ hx, hy, x: hx, y: hy, vx: 0, vy: 0, L, heat: 0, ph: Math.random() * 6.28, ch, gi: ch ? atlas.map.get(ch) : 0, state: 0, until: 0, tx: 0, fade: 1, sy: 0, rain: false });
       }
     }
     // fall mode: the floor is the lowest particle home in each column, so glyphs pile on the picture's edge
@@ -120,6 +140,8 @@ export function imageParticles(canvas, opts = {}) {
     const nb = Math.ceil(W / bucketW) + 1;
     floor = new Float32Array(nb).fill(-1); pile = new Float32Array(nb);
     for (const p of dots) { const b = Math.floor(p.hx / bucketW); floor[b] = Math.max(floor[b], p.hy); }
+    // the picture's lower edge: the particles within ~2 rows of the bottom of their column (rain drips from here)
+    edge = dots.filter((p) => p.hy > floor[Math.floor(p.hx / bucketW)] - rowH * 2.2);
     if (o.gather && isFirst && !reducedMotion()) {
       dots.forEach((p) => { const a = Math.random() * 6.28, rr = size * (0.4 + Math.random() * 0.7); p.x = W / 2 + Math.cos(a) * rr; p.y = H / 2 + Math.sin(a) * rr; });
     }
@@ -130,20 +152,32 @@ export function imageParticles(canvas, opts = {}) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (glyphMode) {
+      if (o.glow > 1) ctx.globalCompositeOperation = "lighter"; // halos add up like real light
       for (const p of dots) {
         const tw = 0.88 + 0.12 * Math.sin(t * 1.3 + p.ph);
         const level = Math.min(LEVELS - 1, Math.round(p.heat * (LEVELS - 1)));
-        ctx.globalAlpha = Math.min(1, (0.12 + p.L ** 1.6 * 0.88) * tw + p.heat * 0.7); // image shading shows through
+        let fa = p.fade;
+        if (p.state === 1 && o.floor === "none") fa *= Math.min(1, Math.max(0, 1 - (p.y - p.sy) / Math.max(40, H * 0.92 - p.sy)) / 0.45); // fades out over the last part of its fall
+        if (fa < 0.02) continue;
+        let al = (0.12 + p.L ** 1.6 * 0.88) * tw + p.heat * 0.7; // image shading shows through
+        if (p.rain && p.state === 1) al = Math.max(al, 0.62); // raindrops catch the light
+        ctx.globalAlpha = Math.min(1, al * fa * o.glow);
         ctx.drawImage(atlas.cv, p.gi * cs, level * cs, cs, cs, Math.round(p.x * dpr - cs / 2), Math.round(p.y * dpr - cs / 2), cs, cs);
       }
+      ctx.globalCompositeOperation = "source-over";
     } else {
       ctx.globalCompositeOperation = "lighter";
       const s0 = sprites[0].width;
       for (const p of dots) {
         const tw = 0.85 + 0.15 * Math.sin(t * 1.4 + p.ph);
         const level = Math.min(LEVELS - 1, Math.round(p.heat * (LEVELS - 1)));
-        const size = o.gap * (0.45 + p.L * 0.75) * (1 + p.heat * 0.9) * dpr * 1.9;
-        ctx.globalAlpha = Math.min(1, (0.25 + p.L * 0.75) * tw + p.heat * 0.3);
+        let fa = p.fade;
+        if (p.state === 1 && o.floor === "none") fa *= Math.min(1, Math.max(0, 1 - (p.y - p.sy) / Math.max(40, H * 0.92 - p.sy)) / 0.45);
+        if (fa < 0.02) continue;
+        const size = o.gap * (0.45 + p.L * 0.75) * (1 + p.heat * 0.9) * dpr * 1.9 * o.dot * (p.rain && p.state === 1 ? 1.4 : 1);
+        let al = (0.25 + p.L * 0.75) * tw + p.heat * 0.3;
+        if (p.rain && p.state === 1) { al = Math.max(al, 0.75); } // raindrops catch the light
+        ctx.globalAlpha = Math.min(1, al * fa);
         ctx.drawImage(sprites[level], 0, 0, s0, s0, p.x * dpr - size / 2, p.y * dpr - size / 2, size, size);
       }
       ctx.globalCompositeOperation = "source-over";
@@ -178,7 +212,7 @@ export function imageParticles(canvas, opts = {}) {
         // let go: in the band around the pointer's x, from just above the pointer downwards
         if (moving && Math.abs(p.x - ptr.x) < R && p.y > ptr.y - o.gap * 1.5 && p.y < ptr.y + H) {
           if (Math.random() < 0.55 * dt) {
-            p.state = 1; p.vy = Math.random() * 1.2; p.vx = 0;
+            p.state = 1; p.vy = Math.random() * 1.2; p.vx = 0; p.sy = p.y; p.rain = false;
             p.tx = ptr.x + gauss() * o.gap * 0.6; // pulled into a narrow stream
             p.heat = 1; released++;
           }
@@ -188,9 +222,17 @@ export function imageParticles(canvas, opts = {}) {
         p.vx *= 0.87 ** dt; p.vy *= 0.87 ** dt;
         p.x += p.vx * dt; p.y += p.vy * dt;
         p.heat *= 0.96 ** dt;
+        if (p.fade < 1) p.fade = Math.min(1, p.fade + 0.025 * dt); // re-forming after it fell away
       } else if (p.state === 1) {
-        p.x += (p.tx - p.x) * 0.32 * dt + gauss() * 0.2;
-        p.vy += o.gravity * dt; p.y += p.vy * dt;
+        if (p.rain) p.x += p.vx * dt;
+        else p.x += (p.tx - p.x) * 0.32 * dt + gauss() * 0.2;
+        p.vy = Math.min(p.rain ? 7 : 14, p.vy + o.gravity * dt); p.y += p.vy * dt;
+        if (o.floor === "none") {
+          if (p.y > H + 10 || p.y - p.sy > H * 0.92 - p.sy) { // gone: re-form at home, invisibly
+            p.state = 0; p.x = p.hx; p.y = p.hy; p.vx = p.vy = 0; p.fade = 0; p.heat = 0;
+          }
+          continue;
+        }
         const b = Math.max(0, Math.min(floor.length - 1, Math.floor(p.x / bucketW)));
         const fl = (floor[b] > 0 ? floor[b] : H - o.gap) - pile[b];
         if (p.y >= fl) {
@@ -201,6 +243,16 @@ export function imageParticles(canvas, opts = {}) {
       } else if (now > p.until) {
         p.state = 0; pile[p.b] = Math.max(0, pile[p.b] - o.gap * 0.32);
         p.vx = gauss() * 0.6; p.vy = -1 - Math.random() * 1.5; // a small lift as it lets go of the pile
+      }
+    }
+    // rain: letters drip from the lower edge at a steady rate
+    if (o.rain && edge.length) {
+      rainAcc += (o.rain / 60) * dt;
+      while (rainAcc >= 1) {
+        rainAcc -= 1;
+        const p = edge[(Math.random() * edge.length) | 0];
+        if (p.state !== 0 || p.fade < 1) continue;
+        p.state = 1; p.rain = true; p.sy = p.y; p.vy = 1.5 + Math.random() * 2.5; p.vx = o.wind * (0.6 + Math.random() * 0.8); p.heat = 0;
       }
     }
     return released;
@@ -236,6 +288,8 @@ export function imageParticles(canvas, opts = {}) {
     if (reducedMotion()) { dots.forEach((p) => { p.x = p.hx; p.y = p.hy; }); draw(0); }
   });
   return {
+    /** change the rain rate at any time (e.g. start the rain after an intro): drops per second */
+    setRain(n) { o.rain = n; },
     burst(x, y, strength = 6) { dots.forEach((p) => { const dx = p.x - x, dy = p.y - y, dd = Math.hypot(dx, dy) || 1; if (dd < o.radius * 1.6) { p.vx += (dx / dd) * strength; p.vy += (dy / dd) * strength; p.heat = 1; } }); },
     destroy() { stop(); io.disconnect(); ro.disconnect(); },
   };

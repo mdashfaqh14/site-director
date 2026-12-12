@@ -1,0 +1,27 @@
+{
+  "name": "site-director",
+  "owner": {
+    "name": "Md Ashfaq",
+    "url": "https://github.com/mdashfaqh14"
+  },
+  "metadata": {
+    "description": "Site Director: an art director for your coding agent. Interview, creative brief, tested motion and 3D recipes, and a quality gate.",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "site-director",
+      "description": "Art-direct and build award-level websites with premium typography, motion, transitions and 3D, without the default AI look.",
+      "version": "1.0.0",
+      "author": { "name": "Md Ashfaq" },
+      "homepage": "https://mdashfaqh14.github.io/site-director/",
+      "repository": "https://github.com/mdashfaqh14/site-director",
+      "license": "MIT",
+      "keywords": ["web-design", "motion", "threejs", "gsap", "awwwards", "agent-skills"],
+      "category": "design",
+      "source": "./",
+      "strict": false,
+      "skills": ["./"]
+    }
+  ]
+}
